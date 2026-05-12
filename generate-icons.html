@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html>
+<head><title>Icon Generator</title></head>
+<body>
+<p>Right-click each canvas and "Save image as..." to save to icons/ folder.</p>
+<p><b>icon-192.png:</b></p>
+<canvas id="c192" width="192" height="192"></canvas>
+<p><b>icon-512.png:</b></p>
+<canvas id="c512" width="512" height="512"></canvas>
+<script>
+function drawIcon(canvas) {
+  const ctx = canvas.getContext('2d');
+  const size = canvas.width;
+  const grad = ctx.createRadialGradient(size/2,size/2,0,size/2,size/2,size/2);
+  grad.addColorStop(0,'#2a1040'); grad.addColorStop(1,'#0a0618');
+  ctx.fillStyle=grad; ctx.fillRect(0,0,size,size);
+  ctx.fillStyle='#fffff0'; ctx.beginPath(); ctx.arc(size*.75,size*.25,size*.14,0,Math.PI*2); ctx.fill();
+  const cx=size*.5,cy=size*.62;
+  ctx.fillStyle='#1e1234'; ctx.fillRect(cx-size*.22,cy-size*.28,size*.44,size*.38);
+  [cx-size*.22,cx-size*.1,cx+size*.02,cx+size*.1].forEach(x=>ctx.fillRect(x,cy-size*.36,size*.08,size*.1));
+  ctx.fillStyle='#2a1a4a';
+  ctx.fillRect(cx-size*.34,cy-size*.38,size*.16,size*.5);
+  ctx.fillRect(cx+size*.18,cy-size*.38,size*.16,size*.5);
+  ctx.fillStyle='#ffd060'; ctx.globalAlpha=.8;
+  ctx.fillRect(cx-size*.1,cy-size*.28,size*.08,size*.09);
+  ctx.fillRect(cx+size*.02,cy-size*.28,size*.08,size*.09);
+  ctx.globalAlpha=1;
+  ctx.fillStyle='#778899'; ctx.fillRect(cx-size*.05,cy+size*.04,size*.1,size*.12);
+  ctx.fillStyle='#889aaa'; ctx.fillRect(cx-size*.06,cy-size*.04,size*.12,size*.1);
+  ctx.fillStyle='#dd4422'; ctx.fillRect(cx-size*.02,cy-size*.1,size*.04,size*.08);
+  ctx.fillStyle='#ffd700';
+  ctx.fillRect(cx-size*.01,cy-size*.18,size*.02,size*.1);
+  ctx.beginPath(); ctx.moveTo(cx+size*.01,cy-size*.18); ctx.lineTo(cx+size*.07,cy-size*.14); ctx.lineTo(cx+size*.01,cy-size*.1); ctx.fill();
+}
+drawIcon(document.getElementById('c192'));
+drawIcon(document.getElementById('c512'));
+</script>
+</body>
+</html>

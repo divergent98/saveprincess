@@ -1,0 +1,1001 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+  <meta name="theme-color" content="#1a0a2e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Save The Princess</title>
+  <link rel="manifest" href="manifest.json" />
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0a0a1a;
+      font-family: 'Courier New', monospace;
+    }
+
+    #gameCanvas {
+      display: block;
+      position: absolute;
+      top: 0;
+      left: 0;
+    }
+
+    #ui {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    #hud {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      color: #ffd700;
+      font-size: 13px;
+      text-shadow: 0 0 8px #ffd700, 0 0 2px #000;
+      letter-spacing: 1px;
+      line-height: 1.7;
+    }
+
+    #controls {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      padding: 12px 16px 20px;
+      pointer-events: all;
+      background: linear-gradient(transparent, rgba(0, 0, 0, 0.4));
+    }
+
+    .ctrl-group {
+      display: flex;
+      gap: 8px;
+    }
+
+    .btn {
+      width: 58px;
+      height: 58px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 215, 0, 0.5);
+      background: rgba(255, 215, 0, 0.15);
+      color: #ffd700;
+      font-size: 22px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      user-select: none;
+      touch-action: none;
+      box-shadow: 0 0 12px rgba(255, 215, 0, 0.2);
+      transition: background 0.1s;
+    }
+
+    .btn:active,
+    .btn.pressed {
+      background: rgba(255, 215, 0, 0.4);
+    }
+
+    #jumpBtn {
+      width: 68px;
+      height: 68px;
+      font-size: 26px;
+    }
+
+    canvas {
+      image-rendering: pixelated;
+    }
+  </style>
+</head>
+
+<body>
+  <canvas id="gameCanvas"></canvas>
+  <div id="ui">
+    <div id="hud">
+      <div id="scoreEl">HEIGHT: 0m</div>
+      <div id="bestEl">BEST: 0m</div>
+      <div id="coinsEl">&#9670; 0</div>
+      <div id="livesEl">&#10084;&#10084;&#10084;</div>
+    </div>
+    <div id="controls">
+      <div class="ctrl-group">
+        <div class="btn" id="leftBtn">&#9664;</div>
+        <div class="btn" id="rightBtn">&#9654;</div>
+      </div>
+      <div class="btn" id="jumpBtn">&#9651;</div>
+    </div>
+  </div>
+  <script>
+    // ─── Canvas ───────────────────────────────────────────────────────────────────
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    let W, H;
+    function resize() {
+      W = canvas.width = window.innerWidth;
+      H = canvas.height = window.innerHeight;
+    }
+    resize();
+    window.addEventListener('resize', resize);
+
+    // ─── World & Camera ───────────────────────────────────────────────────────────
+    const WORLD_W = 4000;
+    const WORLD_H = 17000;
+    const camera = { x: 0, y: 0 };
+    let CASTLE_Y_WORLD = 0;
+
+    // ─── Audio ────────────────────────────────────────────────────────────────────
+    let audioCtx = null;
+    function getAudio() {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      return audioCtx;
+    }
+    function playTone(freq, type, dur, vol = 0.3, delay = 0) {
+      try {
+        const ac = getAudio();
+        const o = ac.createOscillator(), g = ac.createGain();
+        o.connect(g); g.connect(ac.destination);
+        o.type = type; o.frequency.setValueAtTime(freq, ac.currentTime + delay);
+        g.gain.setValueAtTime(vol, ac.currentTime + delay);
+        g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + delay + dur);
+        o.start(ac.currentTime + delay); o.stop(ac.currentTime + delay + dur + 0.05);
+      } catch (e) { }
+    }
+    function sfxJump() { playTone(320, 'sine', 0.15, 0.25); playTone(480, 'sine', 0.1, 0.15, 0.08); }
+    function sfxLand() { playTone(100, 'triangle', 0.1, 0.4); }
+    function sfxCoin() { playTone(880, 'sine', 0.07, 0.25); playTone(1100, 'sine', 0.07, 0.2, 0.07); }
+    function sfxHurt() { playTone(180, 'sawtooth', 0.3, 0.4); playTone(120, 'sawtooth', 0.25, 0.35, 0.15); }
+    function sfxGameOver() { [220, 196, 174, 130].forEach((f, i) => playTone(f, 'sawtooth', 0.25, 0.35, i * 0.2)); }
+    function sfxLife() { [523, 659, 784, 1047].forEach((f, i) => playTone(f, 'sine', 0.12, 0.25, i * 0.08)); }
+    function sfxVictory() {
+      [523, 659, 784, 1047, 784, 1047, 1319].forEach((f, i) => playTone(f, 'square', 0.18, 0.3, i * 0.14));
+    }
+    function sfxType(delay = 0) {
+      try {
+        const ac = getAudio();
+        const now = ac.currentTime + delay;
+
+        // Noise burst — the sharp mechanical clack
+        const bufLen = Math.floor(ac.sampleRate * 0.055);
+        const buf = ac.createBuffer(1, bufLen, ac.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < bufLen; i++) data[i] = Math.random() * 2 - 1;
+        const noise = ac.createBufferSource();
+        noise.buffer = buf;
+
+        const bp = ac.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 1600 + Math.random() * 600;
+        bp.Q.value = 1.2;
+
+        const hp = ac.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.value = 900;
+
+        const ng = ac.createGain();
+        ng.gain.setValueAtTime(0.28, now);
+        ng.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+
+        noise.connect(bp); bp.connect(hp); hp.connect(ng); ng.connect(ac.destination);
+        noise.start(now); noise.stop(now + 0.06);
+
+        // Low thud — the body/platen impact
+        const o = ac.createOscillator();
+        const og = ac.createGain();
+        o.connect(og); og.connect(ac.destination);
+        o.type = 'sine';
+        o.frequency.setValueAtTime(110 + Math.random() * 30, now);
+        o.frequency.exponentialRampToValueAtTime(55, now + 0.03);
+        og.gain.setValueAtTime(0.18, now);
+        og.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
+        o.start(now); o.stop(now + 0.05);
+      } catch(e) {}
+    }
+
+    // ─── Particles ────────────────────────────────────────────────────────────────
+    const particles = [];
+    function spawnParticles(x, y, color, count = 8, speed = 3, life = 40) {
+      for (let i = 0; i < count; i++) {
+        const a = Math.random() * Math.PI * 2, s = (0.5 + Math.random()) * speed;
+        particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life, maxLife: life, color, size: 2 + Math.random() * 3 });
+      }
+    }
+    function spawnDust(x, y) { spawnParticles(x, y, '#c8a87a', 6, 2, 30); }
+    function spawnSparkle(x, y) { spawnParticles(x, y, '#ffd700', 12, 4, 50); }
+    function spawnStars(x, y) { spawnParticles(x, y, '#a0c0ff', 20, 5, 60); spawnParticles(x, y, '#ffffff', 10, 3, 45); }
+
+    function updateParticles(dt) {
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.x += p.vx * dt; p.y += p.vy * dt;
+        p.vy += 0.1 * dt; p.vx *= Math.pow(0.95, dt);
+        p.life -= dt;
+        if (p.life <= 0) particles.splice(i, 1);
+      }
+    }
+
+    // Called inside world transform
+    function drawParticles() {
+      particles.forEach(p => {
+        if (p.y < camera.y - 20 || p.y > camera.y + H + 20) return;
+        if (p.x < camera.x - 20 || p.x > camera.x + W + 20) return;
+        ctx.globalAlpha = p.life / p.maxLife;
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+      });
+      ctx.globalAlpha = 1;
+    }
+
+    // ─── Background (screen-space) ────────────────────────────────────────────────
+    const STARS = [];
+    for (let i = 0; i < 120; i++) STARS.push({ x: Math.random(), y: Math.random(), r: 0.5 + Math.random() * 1.5, phase: Math.random() * Math.PI * 2, spd: 0.02 + Math.random() * 0.03 });
+
+    function drawBackground() {
+      // Dawn sky — deep purple at zenith fading to warm peach at horizon
+      const grad = ctx.createLinearGradient(0, 0, 0, H);
+      grad.addColorStop(0, '#1a0d33');
+      grad.addColorStop(0.3, '#5c2d6e');
+      grad.addColorStop(0.62, '#c4567a');
+      grad.addColorStop(0.82, '#e8956d');
+      grad.addColorStop(1, '#f5d4a8');
+      ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
+
+      // Moon image — upper area
+      const mx = W * 0.78, my = H * 0.13;
+      const moonSize = 100;
+      ctx.drawImage(moonImg, mx - moonSize / 2, my - moonSize / 2, moonSize, moonSize);
+
+      // Stars — only in upper sky (dawn light washes them out below)
+      const t = Date.now() / 1000;
+      STARS.forEach(s => {
+        const fade = Math.max(0, 0.55 - s.y * 1.1);
+        if (fade <= 0) return;
+        ctx.globalAlpha = fade * (0.4 + 0.6 * Math.abs(Math.sin(s.phase + t * s.spd)));
+        ctx.fillStyle = '#f0d0e8';
+        ctx.fillRect(s.x * W - s.r, s.y * H - s.r, s.r * 2, s.r * 2);
+      });
+      ctx.globalAlpha = 1;
+    }
+
+    // ─── Moon image ───────────────────────────────────────────────────────────────
+    const moonImg = new Image();
+    moonImg.src = 'icons/moon.png';
+
+    // ─── Knight image ─────────────────────────────────────────────────────────────
+    const knightImg = new Image();
+    knightImg.src = 'icons/knight.png';
+
+    // ─── Castle image ─────────────────────────────────────────────────────────────
+    const castleImg = new Image();
+    castleImg.src = 'icons/castle.png';
+
+    // ─── Princess image ───────────────────────────────────────────────────────────
+    const princessImg = new Image();
+    princessImg.src = 'icons/princess.png';
+
+    function drawCastle(cx, cy) {
+      const w = 250, h = 250;
+      ctx.drawImage(castleImg, cx - w / 2, cy - h, w, h);
+    }
+
+    // ─── Princess ─────────────────────────────────────────────────────────────────
+    function drawPrincess(cx, cy, h = 80) {
+      const w = (princessImg.naturalWidth && princessImg.naturalHeight) ? Math.round(h * princessImg.naturalWidth / princessImg.naturalHeight) : h;
+      ctx.drawImage(princessImg, cx - w / 2, cy - h + 40, w, h);
+    }
+
+    // ─── Knight ───────────────────────────────────────────────────────────────────
+    function drawKnight(x, y, dir, frame, hurt, size = 100) {
+      const cx = Math.round(x), cy = Math.round(y);
+      const h = size;
+      const w = (knightImg.naturalWidth && knightImg.naturalHeight) ? Math.round(h * knightImg.naturalWidth / knightImg.naturalHeight) : h;
+      ctx.save();
+      if (dir === -1) { ctx.translate(cx * 2, 0); ctx.scale(-1, 1); }
+      if (hurt) ctx.globalAlpha = 0.5 + 0.5 * Math.sin(Date.now() / 60);
+      ctx.drawImage(knightImg, cx - w / 2, cy - h, w, h);
+      ctx.globalAlpha = 1;
+      ctx.restore();
+    }
+
+    // ─── Platform (world-space) ───────────────────────────────────────────────────
+    function drawPlatform(p) {
+      if (p.isGround) return;
+      const sx = p.x, sy = p.y, w = p.w, h = 18;
+      if (sy > camera.y + H + 40 || sy < camera.y - 60) return;
+      if (sx + w < camera.x || sx > camera.x + W) return;
+      ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(sx + 5, sy + 5, w, h);
+      ctx.fillStyle = p.crumble && p.crumbling ? '#a06050' : '#6b5a4e'; ctx.fillRect(sx, sy, w, h);
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      for (let bx = sx; bx < sx + w; bx += 20) ctx.fillRect(bx, sy + h / 2, 1, h / 2);
+      for (let bx = sx + 10; bx < sx + w; bx += 20) ctx.fillRect(bx, sy, 1, h / 2);
+      ctx.fillRect(sx, sy + h / 2, w, 1);
+      ctx.fillStyle = 'rgba(255,255,255,0.2)'; ctx.fillRect(sx, sy, w, 2);
+      if (p.crumble && p.crumbling) {
+        ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(sx + w * 0.3, sy); ctx.lineTo(sx + w * 0.2, sy + h); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(sx + w * 0.7, sy); ctx.lineTo(sx + w * 0.8, sy + h); ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(80,140,80,0.3)'; ctx.fillRect(sx, sy, w, 3);
+    }
+
+    // ─── Enemy (world-space) ──────────────────────────────────────────────────────
+    function drawEnemy(e) {
+      const ex = Math.round(e.x), ey = Math.round(e.y);
+      if (ey > camera.y + H + 60 || ey < camera.y - 60) return;
+      if (ex < camera.x - 40 || ex > camera.x + W + 40) return;
+      ctx.save();
+      if (e.type === 'bat') {
+        const flap = Math.sin(Date.now() / 100) * 6;
+        ctx.fillStyle = '#552266';
+        ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(ex - 22, ey - flap); ctx.lineTo(ex - 15, ey + 8); ctx.closePath(); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(ex + 22, ey - flap); ctx.lineTo(ex + 15, ey + 8); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#331144'; ctx.fillRect(ex - 8, ey - 5, 15, 13);
+        ctx.fillStyle = '#ff2255'; ctx.fillRect(ex - 5, ey - 4, 4, 4); ctx.fillRect(ex + 1, ey - 4, 4, 4);
+        ctx.fillStyle = '#ff88aa'; ctx.fillRect(ex - 4, ey - 3, 1, 1); ctx.fillRect(ex + 2, ey - 3, 1, 1);
+      } else {
+        const bob = Math.sin(Date.now() / 250) * 2;
+        ctx.fillStyle = '#22aa44'; ctx.beginPath(); ctx.ellipse(ex, ey + 5 + bob, 12, 10, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#44cc66'; ctx.beginPath(); ctx.ellipse(ex - 2, ey - 3 + bob, 8, 6, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#111'; ctx.fillRect(ex - 5, ey - 3 + bob, 4, 4); ctx.fillRect(ex + 1, ey - 3 + bob, 4, 4);
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(ex - 4, ey - 3 + bob, 1, 1); ctx.fillRect(ex + 2, ey - 3 + bob, 1, 1);
+      }
+      ctx.restore();
+    }
+
+    // ─── Coin (world-space) ───────────────────────────────────────────────────────
+    function drawCoin(c) {
+      const cx = Math.round(c.x), cy = Math.round(c.y);
+      if (cy > camera.y + H + 40 || cy < camera.y - 40) return;
+      if (cx < camera.x - 20 || cx > camera.x + W + 20) return;
+      const bob = Math.sin(Date.now() / 300 + c.x) * 3;
+      const spin = Math.abs(Math.cos(Date.now() / 300 + c.x));
+      ctx.fillStyle = '#ffd700'; ctx.beginPath(); ctx.ellipse(cx, cy + bob, 10 * spin + 1, 10, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ffaa00'; ctx.beginPath(); ctx.ellipse(cx, cy + bob, 6 * spin, 8, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.5)'; ctx.fillRect(cx - 3, cy - 5 + bob, 3, 5);
+    }
+    function drawHeart(hx, hy) {
+      const cx = Math.round(hx), cy = Math.round(hy);
+      if (cy > camera.y + H + 40 || cy < camera.y - 40) return;
+      if (cx < camera.x - 20 || cx > camera.x + W + 20) return;
+      const bob = Math.sin(Date.now() / 350 + hx) * 3;
+      ctx.save();
+      ctx.fillStyle = '#ff3366'; ctx.shadowColor = '#ff3366'; ctx.shadowBlur = 8;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy + 9 + bob);
+      ctx.bezierCurveTo(cx - 12, cy + 1 + bob, cx - 12, cy - 9 + bob, cx - 6, cy - 9 + bob);
+      ctx.bezierCurveTo(cx - 1, cy - 9 + bob, cx, cy - 5 + bob, cx, cy - 5 + bob);
+      ctx.bezierCurveTo(cx, cy - 5 + bob, cx + 1, cy - 9 + bob, cx + 6, cy - 9 + bob);
+      ctx.bezierCurveTo(cx + 12, cy - 9 + bob, cx + 12, cy + 1 + bob, cx, cy + 9 + bob);
+      ctx.fill();
+      ctx.shadowBlur = 0; ctx.restore();
+    }
+
+    // ─── Ground (world-space) ─────────────────────────────────────────────────────
+    let groundY = 0;
+
+    function drawGround() {
+      const sy = groundY;
+      if (sy > camera.y + H + 10) return;
+      const vl = camera.x, dh = WORLD_H - sy + 100;
+      if (dh <= 0) return;
+
+      const grad = ctx.createLinearGradient(0, sy, 0, sy + Math.min(dh, 200));
+      grad.addColorStop(0, '#5a3a1a'); grad.addColorStop(0.08, '#4a2e10');
+      grad.addColorStop(0.3, '#3a2208'); grad.addColorStop(1, '#28160400');
+      ctx.fillStyle = grad; ctx.fillRect(vl, sy, W, dh);
+
+      ctx.fillStyle = 'rgba(80,50,20,0.4)';
+      for (let rx = Math.floor(vl / 38) * 38; rx < vl + W; rx += 38) ctx.fillRect(rx, sy + 18, 26, 3);
+      ctx.fillStyle = 'rgba(60,35,10,0.35)';
+      for (let rx = Math.floor(vl / 52) * 52; rx < vl + W; rx += 52) ctx.fillRect(rx, sy + 36, 20, 2);
+
+      ctx.fillStyle = '#2d6e2a'; ctx.fillRect(vl, sy - 5, W, 7);
+      ctx.fillStyle = '#3d8c36'; ctx.fillRect(vl, sy - 9, W, 6);
+      ctx.fillStyle = '#5ab84e'; ctx.fillRect(vl, sy - 11, W, 3);
+      ctx.fillStyle = 'rgba(160,240,120,0.25)'; ctx.fillRect(vl, sy - 12, W, 2);
+
+      ctx.fillStyle = '#4db043';
+      for (let bx = Math.floor(vl / 7) * 7; bx < vl + W; bx += 7) {
+        const bh = 3 + (((bx * 7) % 5 + 5) % 5);
+        const lean = (((bx * 13) % 5) + 5) % 5 - 2;
+        ctx.fillRect(bx + lean, sy - 11 - bh, 2, bh);
+      }
+      ctx.fillStyle = '#66cc55';
+      for (let bx = Math.floor(vl / 23) * 23; bx < vl + W; bx += 23) {
+        const bh = 7 + (((bx * 11) % 6) + 6) % 6;
+        ctx.fillRect(bx, sy - 12 - bh, 1, bh);
+      }
+      ctx.fillStyle = '#7a6050';
+      for (let px = Math.floor(vl / 61) * 61; px < vl + W; px += 61) {
+        ctx.beginPath(); ctx.ellipse(px, sy + 6, 4, 2, 0, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = '#6a5040';
+      for (let px = Math.floor(vl / 83) * 83; px < vl + W; px += 83) {
+        ctx.beginPath(); ctx.ellipse(px, sy + 12, 3, 2, 0, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+
+    // ─── Game State ───────────────────────────────────────────────────────────────
+    const PLATFORM_COUNT = 50, KNIGHT_W = 38, KNIGHT_H = 100;
+    let state = 'start';
+    let platforms = [], enemies = [], coins = [], hearts = [];
+    let knight = {};
+    let score = 0, bestScore = 0, coinCount = 0, gameTime = 0, lives = 3;
+
+    try { bestScore = parseInt(localStorage.getItem('spBest') || '0'); } catch (e) { }
+
+    // ─── Level Generation ─────────────────────────────────────────────────────────
+    function generateLevel() {
+      platforms = []; enemies = []; coins = []; hearts = [];
+      groundY = WORLD_H - 200;
+      platforms.push({ x: 0, y: groundY, w: WORLD_W, type: 'static', crumble: false, crumbling: false, crumbleTimer: 0, isGround: true });
+
+      CASTLE_Y_WORLD = groundY - 16000;
+      const CASTLE_Y = CASTLE_Y_WORLD;
+      let lastY = groundY, lastCx = WORLD_W / 2, i = 0, lastHadEnemy = false;
+      while (lastY > CASTLE_Y + 310) {
+        i++;
+        const prog = Math.min(1, (groundY - lastY) / 1600);
+        const gap = 140;
+        if (lastY - gap <= CASTLE_Y + 275) break;
+        lastY -= gap;
+        const plW = Math.max(120, 230 - prog * 70);
+        const plX = Math.max(10, Math.min(WORLD_W - plW - 10, lastCx - plW / 2 + (Math.random() * 2 - 1) * 240));
+        lastCx = plX + plW / 2;
+        const p = { x: plX, y: lastY, w: plW, type: 'static', crumble: false, crumbling: false, crumbleTimer: 0 };
+        platforms.push(p);
+        if (i > 4 && !lastHadEnemy && Math.random() < 0.35 + prog * 0.25) {
+          enemies.push({ x: plX + plW / 2, y: lastY - 25, type: Math.random() < 0.5 ? 'bat' : 'slime', platform: p, vx: (1.5 + prog * 0.8) * (Math.random() < 0.5 ? 1 : -1) });
+          lastHadEnemy = true;
+        } else {
+          lastHadEnemy = false;
+        }
+        if (Math.random() < 0.55) coins.push({ x: plX + plW / 2, y: lastY - 30, collected: false });
+        if (i > 4 && Math.random() < 0.13) hearts.push({ x: plX + plW / 2, y: lastY - 30, collected: false });
+      }
+      const lp = platforms[platforms.length - 1], lcx = lp.x + lp.w / 2;
+      const step = Math.round((lp.y - CASTLE_Y) / 3);
+      const a0w = 150, a0x = Math.max(10, Math.min(WORLD_W - a0w - 10, lcx - a0w / 2 + (Math.random() * 2 - 1) * 100));
+      platforms.push({ x: a0x, y: lp.y - step, w: a0w, type: 'static', crumble: false, crumbling: false, crumbleTimer: 0 });
+      const a1w = 188, a1x = Math.max(10, Math.min(WORLD_W - a1w - 10, a0x + a0w / 2 - a1w / 2 + (Math.random() * 2 - 1) * 80));
+      platforms.push({ x: a1x, y: lp.y - step * 2, w: a1w, type: 'static', crumble: false, crumbling: false, crumbleTimer: 0 });
+      const cw = 250, cx = Math.max(10, Math.min(WORLD_W - cw - 10, a1x + a1w / 2 - cw / 2));
+      platforms.push({ x: cx, y: CASTLE_Y, w: cw, type: 'static', crumble: false, crumbling: false, crumbleTimer: 0, isCastle: true });
+    }
+
+    // ─── Init ─────────────────────────────────────────────────────────────────────
+    function initGame() {
+      generateLevel();
+      knight = { x: WORLD_W / 2, y: groundY - KNIGHT_H, vx: 0, vy: 0, onGround: false, dir: 1, hurtTimer: 0, frame: 0, frameTimer: 0, peakY: groundY - KNIGHT_H };
+      camera.x = Math.max(0, Math.min(WORLD_W - W, knight.x - W / 2));
+      camera.y = groundY - H + 3;
+      score = 0; coinCount = 0; gameTime = 0; lives = 3;
+      particles.length = 0;
+    }
+
+    // ─── Input ────────────────────────────────────────────────────────────────────
+    const input = { left: false, right: false, jump: false };
+    let jumpConsumed = false;
+
+    document.addEventListener('keydown', e => {
+      if (['ArrowLeft', 'a', 'A'].includes(e.key)) input.left = true;
+      if (['ArrowRight', 'd', 'D'].includes(e.key)) input.right = true;
+      if (['ArrowUp', 'w', 'W', ' '].includes(e.key) && !input.jump) { input.jump = true; jumpConsumed = false; }
+      if (e.key === ' ') e.preventDefault();
+    });
+    document.addEventListener('keyup', e => {
+      if (['ArrowLeft', 'a', 'A'].includes(e.key)) input.left = false;
+      if (['ArrowRight', 'd', 'D'].includes(e.key)) input.right = false;
+      if (['ArrowUp', 'w', 'W', ' '].includes(e.key)) { input.jump = false; jumpConsumed = false; }
+    });
+
+    function setupBtn(id, prop) {
+      const el = document.getElementById(id);
+      function on(e) { e.preventDefault(); input[prop] = true; if (prop === 'jump') jumpConsumed = false; el.classList.add('pressed'); }
+      function off(e) { e.preventDefault(); input[prop] = false; if (prop === 'jump') jumpConsumed = false; el.classList.remove('pressed'); }
+      el.addEventListener('touchstart', on, { passive: false });
+      el.addEventListener('touchend', off, { passive: false });
+      el.addEventListener('touchcancel', off, { passive: false });
+      el.addEventListener('mousedown', on);
+      el.addEventListener('mouseup', off);
+      el.addEventListener('mouseleave', off);
+    }
+    setupBtn('leftBtn', 'left');
+    setupBtn('rightBtn', 'right');
+    setupBtn('jumpBtn', 'jump');
+
+    // ─── Physics ──────────────────────────────────────────────────────────────────
+    const GRAVITY = 0.55, JUMP_FORCE = -16, MOVE_SPEED = 6, MOVE_ACC = 0.9, FRICTION = 0.75;
+
+    function tryJump() {
+      if (jumpConsumed || !knight.onGround) return;
+      knight.vy = JUMP_FORCE; knight.onGround = false; jumpConsumed = true; sfxJump();
+    }
+
+    function updateGame(dt) {
+      gameTime += dt;
+      knight.frameTimer += dt;
+      if (knight.frameTimer > 8) { knight.frameTimer = 0; knight.frame = (knight.frame + 1) % 4; }
+      if (knight.hurtTimer > 0) knight.hurtTimer -= dt;
+
+      if (input.left) { knight.vx = Math.max(knight.vx - MOVE_ACC * dt, -MOVE_SPEED); knight.dir = -1; }
+      if (input.right) { knight.vx = Math.min(knight.vx + MOVE_ACC * dt, MOVE_SPEED); knight.dir = 1; }
+      if (!input.left && !input.right) knight.vx *= Math.pow(FRICTION, dt);
+      if (input.jump) tryJump();
+
+      knight.vy = Math.min(knight.vy + GRAVITY * dt, 18);
+      knight.x += knight.vx * dt;
+      knight.y += knight.vy * dt;
+      knight.x = Math.max(KNIGHT_W / 2, Math.min(WORLD_W - KNIGHT_W / 2, knight.x));
+
+      platforms.forEach(p => { if (p.crumbling) { p.crumbleTimer -= dt; if (p.crumbleTimer <= 0) p.crumble = false; } });
+
+      enemies.forEach(e => {
+        if (e.type === 'slime') {
+          e.x += e.vx * dt;
+          if (e.x < e.platform.x + 6 || e.x > e.platform.x + e.platform.w - 6) e.vx *= -1;
+        } else {
+          e.x += e.vx * dt;
+          if (Math.abs(e.x - e.platform.x - e.platform.w / 2) > 50) e.vx *= -1;
+          e.y = e.platform.y - 56 + Math.sin(Date.now() / 300 + e.x) * 12;
+        }
+      });
+
+      // AABB platform collision (falling only)
+      knight.onGround = false;
+      if (knight.vy >= 0) {
+        for (const p of platforms) {
+          if (!p.crumble && p.crumbling) continue; // platform has vanished
+          const kL = knight.x - KNIGHT_W / 2 + 2, kR = knight.x + KNIGHT_W / 2 - 2, kBot = knight.y;
+          if (kR > p.x && kL < p.x + p.w) {
+            const prevBot = kBot - knight.vy * dt;
+            if (prevBot <= p.y + 2 && kBot >= p.y - 2) {
+              const landVy = knight.vy;
+              knight.y = p.y; knight.vy = 0; knight.onGround = true;
+              if (landVy > 2) { spawnDust(knight.x, knight.y); sfxLand(); }
+              if (p.crumble && !p.crumbling) { p.crumbling = true; p.crumbleTimer = 40; }
+              if (p.isCastle) { state = 'victory'; sfxVictory(); return; }
+              break;
+            }
+          }
+        }
+      }
+
+      // Coin collection
+      coins.forEach(c => {
+        if (c.collected) return;
+        if (Math.abs(knight.x - c.x) < 28 && Math.abs(knight.y - c.y) < 35) {
+          c.collected = true; coinCount++; score += 50; spawnSparkle(c.x, c.y); sfxCoin();
+        }
+      });
+
+      // Heart collection
+      hearts.forEach(h => {
+        if (h.collected) return;
+        if (Math.abs(knight.x - h.x) < 28 && Math.abs(knight.y - h.y) < 35) {
+          h.collected = true; spawnSparkle(h.x, h.y);
+          if (lives < 3) { lives++; sfxLife(); }
+        }
+      });
+
+      // Enemy collision
+      if (knight.hurtTimer <= 0) {
+        for (const e of enemies) {
+          if (Math.abs(knight.x - e.x) < 28 && Math.abs((knight.y - 18) - e.y) < 31) {
+            lives--;
+            spawnStars(knight.x, knight.y - 11);
+            if (lives <= 0) {
+              sfxGameOver(); state = 'gameover';
+              if (score > bestScore) { bestScore = score; try { localStorage.setItem('spBest', bestScore); } catch (e) { } }
+            } else {
+              sfxHurt();
+              let bestDist = Infinity, curPlatIdx = 1;
+              for (let i = 1; i < platforms.length; i++) {
+                if (platforms[i].isCastle) continue;
+                const dist = Math.abs(platforms[i].y - knight.y);
+                if (dist < bestDist) { bestDist = dist; curPlatIdx = i; }
+              }
+              const rp = platforms[Math.max(1, curPlatIdx - 5)];
+              knight.x = rp.x + rp.w / 2; knight.y = rp.y;
+              knight.vx = 0; knight.vy = 0; knight.onGround = false;
+              knight.peakY = rp.y; knight.hurtTimer = 120;
+              camera.y = Math.min(Math.max(rp.y - H * 0.6, CASTLE_Y_WORLD - 600), groundY - H + 3);
+            }
+            return;
+          }
+        }
+      }
+
+      // Track highest point ever reached
+      if (knight.y < knight.peakY) knight.peakY = knight.y;
+
+      // Height score
+      const hm = Math.max(0, Math.round((groundY - knight.y) / 8));
+      if (hm + coinCount * 50 > score) score = hm + coinCount * 50;
+
+      // Camera vertical: snap up instantly, ease down
+      const tcy = knight.y - H * 0.72;
+      if (tcy < camera.y) camera.y = tcy;
+      else camera.y += (tcy - camera.y) * 0.08 * dt;
+      camera.y = Math.min(camera.y, groundY - H + 3);
+      camera.y = Math.max(camera.y, CASTLE_Y_WORLD - 600);
+
+      // Camera horizontal: smooth follow, clamped
+      const tcx = knight.x - W / 2;
+      camera.x += (tcx - camera.x) * 0.1 * dt;
+      camera.x = Math.max(0, Math.min(WORLD_W - W, camera.x));
+
+      updateParticles(dt);
+
+      // Fall death — more than 50m below highest point reached
+      if (knight.y > knight.peakY + 400) {
+        lives--;
+        spawnStars(knight.x, knight.y - 11);
+        if (lives <= 0) {
+          sfxGameOver(); state = 'gameover';
+          if (score > bestScore) { bestScore = score; try { localStorage.setItem('spBest', bestScore); } catch (e) { } }
+        } else {
+          sfxHurt();
+          // Find the platform nearest to where the player peaked, go 5 below it
+          let bestDist = Infinity, peakPlatIdx = 1;
+          for (let i = 1; i < platforms.length; i++) {
+            if (platforms[i].isCastle) continue;
+            const dist = Math.abs(platforms[i].y - knight.peakY);
+            if (dist < bestDist) { bestDist = dist; peakPlatIdx = i; }
+          }
+          const rp = platforms[Math.max(1, peakPlatIdx - 5)];
+          knight.x = rp.x + rp.w / 2; knight.y = rp.y;
+          knight.vx = 0; knight.vy = 0; knight.onGround = false;
+          knight.peakY = rp.y; knight.hurtTimer = 120;
+          camera.y = Math.min(Math.max(rp.y - H * 0.6, CASTLE_Y_WORLD - 600), groundY - H + 3);
+        }
+        return;
+      }
+    }
+
+    // ─── HUD ──────────────────────────────────────────────────────────────────────
+    function updateHUD() {
+      const hm = Math.max(0, Math.round((groundY - knight.y) / 8));
+      document.getElementById('scoreEl').textContent = 'HEIGHT: ' + hm + 'm';
+      document.getElementById('bestEl').textContent = 'BEST: ' + bestScore + 'm';
+      document.getElementById('coinsEl').textContent = '◆ ' + coinCount;
+      document.getElementById('livesEl').textContent = '❤'.repeat(lives) + '♡'.repeat(3 - lives);
+    }
+
+    // ─── Screens ──────────────────────────────────────────────────────────────────
+    function drawStartScreen() {
+      drawBackground();
+      ctx.fillStyle = '#ffd700'; ctx.font = 'bold 32px "Courier New",monospace'; ctx.textAlign = 'center';
+      ctx.shadowColor = '#ffd700'; ctx.shadowBlur = 20;
+      ctx.fillText('SAVE THE PRINCESS', W / 2, H * 0.22); ctx.shadowBlur = 0;
+      ctx.fillStyle = '#cc88ff'; ctx.font = '14px "Courier New",monospace';
+      ctx.fillText('A pixel-art platformer adventure', W / 2, H * 0.28);
+      drawKnight(W / 2, H * 0.67, 1, Math.floor(Date.now() / 200) % 4, false, 320);
+      const pulse = 0.6 + 0.4 * Math.sin(Date.now() / 400);
+      ctx.globalAlpha = pulse; ctx.fillStyle = '#ffffff'; ctx.font = 'bold 16px "Courier New",monospace';
+      ctx.fillText('TAP TO BEGIN YOUR QUEST', W / 2, H * 0.72); ctx.globalAlpha = 1;
+      ctx.fillStyle = 'rgba(200,200,255,0.6)'; ctx.font = '12px "Courier New",monospace';
+      ctx.fillText('Arrow keys / WASD + Space  |  On-screen buttons', W / 2, H * 0.82);
+    }
+
+    function drawGameOverScreen() {
+      ctx.fillStyle = 'rgba(0,0,0,0.75)'; ctx.fillRect(0, 0, W, H);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ff4444'; ctx.font = 'bold 36px "Courier New",monospace';
+      ctx.shadowColor = '#ff2222'; ctx.shadowBlur = 24;
+      ctx.fillText('GAME OVER', W / 2, H * 0.32); ctx.shadowBlur = 0;
+      ctx.fillStyle = '#ffd700'; ctx.font = '18px "Courier New",monospace';
+      ctx.fillText('Height: ' + Math.max(0, Math.round((groundY - knight.y) / 8)) + 'm', W / 2, H * 0.44);
+      ctx.fillText('Coins: ' + coinCount, W / 2, H * 0.51);
+      ctx.fillStyle = '#cc88ff';
+      ctx.fillText('Best: ' + bestScore + 'm', W / 2, H * 0.59);
+      const pulse = 0.5 + 0.5 * Math.sin(Date.now() / 400);
+      ctx.globalAlpha = pulse; ctx.fillStyle = '#ffffff'; ctx.font = '15px "Courier New",monospace';
+      ctx.fillText('TAP TO TRY AGAIN', W / 2, H * 0.72); ctx.globalAlpha = 1;
+    }
+
+    function drawVictoryScreen() {
+      ctx.fillStyle = 'rgba(10,0,30,0.82)'; ctx.fillRect(0, 0, W, H);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffd700'; ctx.font = 'bold 30px "Courier New",monospace';
+      ctx.shadowColor = '#ffd700'; ctx.shadowBlur = 30;
+      ctx.fillText('PRINCESS SAVED!', W / 2, H * 0.26); ctx.shadowBlur = 0;
+
+      drawKnight(W / 2 - 90, H * 0.5 + 40, 1, 0, false, 220);
+      drawPrincess(W / 2 + 90, H * 0.5, 200);
+      ctx.fillStyle = '#ffd700'; ctx.font = '15px "Courier New",monospace';
+      ctx.fillText('Score: ' + score + '  Coins: ' + coinCount, W / 2, H * 0.6);
+
+      const b = getVictoryLetterBtn();
+      const pulse = 0.85 + 0.15 * Math.sin(Date.now() / 400);
+      ctx.globalAlpha = pulse;
+      ctx.fillStyle = 'rgba(255,215,0,0.18)'; ctx.strokeStyle = '#ffd700'; ctx.lineWidth = 2;
+      roundRect(b.x, b.y, b.w, b.h, 8); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#ffd700'; ctx.font = 'bold 16px "Courier New",monospace'; ctx.textAlign = 'center';
+      ctx.fillText('📜  READ THE LETTER', b.x + b.w / 2, b.y + b.h / 2 + 6);
+      ctx.globalAlpha = 1;
+    }
+
+    // ─── Letter / Story ───────────────────────────────────────────────────────────
+    let letterSlide = 0;
+    let letterTypeProgress = 0;
+    let letterImageAlpha = 0;
+    let letterPrevSlide = -1;
+    const LETTER_SLIDES = [
+      {
+        photo: 'icons/photo-1.jpeg',
+        text: 'Sevgilim \, \n Söylenemeyeceğin tek oyunu sana hediye ediyorum. Beni kurtardığın için de teşekkür ederim.'
+      },
+      {
+        photo: 'icons/photo-2.jpeg',
+        text: ' Beni öyle sevdin ki ben daha önce hiç sevilmemişim dedim. Bütün yaralarımı sardığın, hayatı bütün renkleriyle yaşattığın, var olduğun her an için binlerce kez teşekkür ederim.'
+      },
+      {
+        photo: 'icons/photo-3.jpeg',
+        text: 'Seni, senin bile düşünemeyeceğin kadar çok seviyorum. Hayatımın aşkı, iyi ki doğdun. Nice birlikte mutlu yaşlarımıza \, \n  \n Zehra'
+      },
+
+    ];
+    const letterImages = LETTER_SLIDES.map(slide => {
+      if (!slide.photo) return null;
+      const img = new Image(); img.src = slide.photo; return img;
+    });
+
+    function getPapy() {
+      const pw = Math.min(W * 0.9, 640), ph = Math.min(H * 0.88, 720);
+      return { x: (W - pw) / 2, y: (H - ph) / 2, w: pw, h: ph };
+    }
+    function getLetterBtns() {
+      const p = getPapy(), btnH = 38, btnY = p.y + p.h - 52;
+      return {
+        prev: { x: p.x + p.w * 0.06, y: btnY, w: p.w * 0.32, h: btnH },
+        next: { x: p.x + p.w * 0.62, y: btnY, w: p.w * 0.32, h: btnH },
+        play: { x: p.x + p.w * 0.62, y: btnY, w: p.w * 0.32, h: btnH }
+      };
+    }
+    function getVictoryLetterBtn() {
+      const bw = 240, bh = 50;
+      return { x: W / 2 - bw / 2, y: H * 0.71, w: bw, h: bh };
+    }
+    function hitBtn(px, py, b) { return px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h; }
+    function roundRect(x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+      ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.closePath();
+    }
+    function wrapText(text, x, y, maxW, lineH, maxChars = Infinity) {
+      const display = maxChars < text.length ? text.substring(0, maxChars) : text;
+      let cy = y;
+      for (const para of display.split('\n')) {
+        const words = para.split(' ');
+        let line = '';
+        for (let i = 0; i < words.length; i++) {
+          const test = line + words[i] + ' ';
+          if (ctx.measureText(test).width > maxW && i > 0) { ctx.fillText(line.trimEnd(), x, cy); line = words[i] + ' '; cy += lineH; }
+          else line = test;
+        }
+        ctx.fillText(line.trimEnd(), x, cy);
+        cy += lineH;
+      }
+    }
+    function drawLetterNavBtn(label, b, hi) {
+      ctx.fillStyle = hi ? 'rgba(255,215,0,0.22)' : 'rgba(140,100,40,0.22)';
+      ctx.strokeStyle = hi ? '#ffd700' : 'rgba(140,100,40,0.7)';
+      ctx.lineWidth = 1.5;
+      roundRect(b.x, b.y, b.w, b.h, 6); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = hi ? '#ffd700' : '#4a2800';
+      ctx.font = 'bold 13px "Courier New",monospace'; ctx.textAlign = 'center';
+      ctx.fillText(label, b.x + b.w / 2, b.y + b.h / 2 + 5);
+    }
+    function drawLetterScreen() {
+      ctx.fillStyle = 'rgba(0,0,0,0.88)'; ctx.fillRect(0, 0, W, H);
+      const p = getPapy();
+
+      // Parchment fill
+      ctx.shadowColor = 'rgba(0,0,0,0.55)'; ctx.shadowBlur = 26;
+      const g = ctx.createLinearGradient(p.x, p.y, p.x + p.w, p.y + p.h);
+      g.addColorStop(0, '#f7e9c6'); g.addColorStop(0.4, '#eedcaa');
+      g.addColorStop(0.75, '#e9d59c'); g.addColorStop(1, '#f3e1b2');
+      ctx.fillStyle = g; roundRect(p.x, p.y, p.w, p.h, 10); ctx.fill();
+      ctx.shadowBlur = 0;
+
+      // Grain + edge burn
+      ctx.save();
+      ctx.beginPath(); roundRect(p.x, p.y, p.w, p.h, 10); ctx.clip();
+      ctx.strokeStyle = 'rgba(150,110,45,0.09)'; ctx.lineWidth = 1;
+      for (let ly = p.y; ly < p.y + p.h; ly += 5) { ctx.beginPath(); ctx.moveTo(p.x, ly); ctx.lineTo(p.x + p.w, ly); ctx.stroke(); }
+      const eg = ctx.createRadialGradient(p.x + p.w / 2, p.y + p.h / 2, p.w * 0.28, p.x + p.w / 2, p.y + p.h / 2, p.w * 0.68);
+      eg.addColorStop(0, 'rgba(0,0,0,0)'); eg.addColorStop(1, 'rgba(65,30,0,0.16)');
+      ctx.fillStyle = eg; ctx.fillRect(p.x, p.y, p.w, p.h);
+      ctx.restore();
+
+      // Borders
+      ctx.strokeStyle = 'rgba(115,75,22,0.5)'; ctx.lineWidth = 2;
+      roundRect(p.x, p.y, p.w, p.h, 10); ctx.stroke();
+      ctx.strokeStyle = 'rgba(115,75,22,0.18)'; ctx.lineWidth = 1;
+      roundRect(p.x + 8, p.y + 8, p.w - 16, p.h - 16, 7); ctx.stroke();
+
+      const pad = 22, ix = p.x + pad, iy = p.y + pad, iw = p.w - pad * 2;
+      const slide = LETTER_SLIDES[letterSlide];
+
+      // Title (only when present)
+      let photoOffset = 10;
+      if (slide.title) {
+        ctx.fillStyle = '#3c1d04'; ctx.font = 'bold 18px "Courier New",monospace'; ctx.textAlign = 'center';
+        ctx.fillText(slide.title, p.x + p.w / 2, iy + 24);
+        ctx.strokeStyle = 'rgba(115,75,22,0.3)'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(ix, iy + 36); ctx.lineTo(ix + iw, iy + 36); ctx.stroke();
+        photoOffset = 46;
+      }
+
+      // Photo area
+      const photoT = iy + photoOffset, photoH = Math.min((p.h - pad * 2) * 0.42, 200);
+      const img = letterImages[letterSlide];
+      let actualPhotoH = photoH;
+      if (img && img.complete && img.naturalWidth > 0) {
+        const aspect = img.naturalWidth / img.naturalHeight;
+        let dw = iw, dh = iw / aspect;
+        if (dh > photoH) { dh = photoH; dw = photoH * aspect; }
+        actualPhotoH = dh;
+        const dx = ix + (iw - dw) / 2;
+        ctx.globalAlpha = Math.pow(Math.min(letterImageAlpha, 1), 2);
+        ctx.drawImage(img, dx, photoT, dw, dh);
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = 'rgba(115,75,22,0.3)'; ctx.lineWidth = 1; ctx.strokeRect(dx, photoT, dw, dh);
+      } else {
+        ctx.fillStyle = 'rgba(150,118,58,0.18)'; ctx.strokeStyle = 'rgba(115,75,22,0.3)'; ctx.lineWidth = 1;
+        ctx.fillRect(ix, photoT, iw, photoH); ctx.strokeRect(ix, photoT, iw, photoH);
+        ctx.strokeStyle = 'rgba(115,75,22,0.12)';
+        ctx.beginPath(); ctx.moveTo(ix, photoT); ctx.lineTo(ix + iw, photoT + photoH); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(ix + iw, photoT); ctx.lineTo(ix, photoT + photoH); ctx.stroke();
+        ctx.fillStyle = 'rgba(105,68,20,0.42)'; ctx.font = '12px "Courier New",monospace'; ctx.textAlign = 'center';
+        ctx.fillText('[ PHOTO ' + (letterSlide + 1) + ' ]', p.x + p.w / 2, photoT + photoH / 2 + 5);
+      }
+
+      // Body text
+      ctx.fillStyle = '#3c1d04'; ctx.font = '13px "Courier New",monospace'; ctx.textAlign = 'left';
+      wrapText(slide.text, ix, photoT + actualPhotoH + 27, iw, 20, Math.floor(letterTypeProgress));
+
+      // Slide counter
+      ctx.fillStyle = 'rgba(95,60,15,0.65)'; ctx.font = '12px "Courier New",monospace'; ctx.textAlign = 'center';
+      ctx.fillText((letterSlide + 1) + ' / ' + LETTER_SLIDES.length, p.x + p.w / 2, p.y + p.h - 58);
+
+      // Nav buttons
+      const btns = getLetterBtns();
+      if (letterSlide > 0) drawLetterNavBtn('← PREV', btns.prev, false);
+      if (letterSlide < LETTER_SLIDES.length - 1) drawLetterNavBtn('NEXT →', btns.next, false);
+      else drawLetterNavBtn('★  PLAY AGAIN', btns.play, true);
+    }
+
+    // ─── Draw ─────────────────────────────────────────────────────────────────────
+    function draw() {
+      ctx.clearRect(0, 0, W, H);
+
+      if (state === 'start') {
+        drawStartScreen();
+        return;
+      }
+
+      drawBackground();
+
+      // World-space rendering
+      ctx.save();
+      ctx.translate(-camera.x, -camera.y);
+
+      const topPlat = platforms[platforms.length - 1];
+      drawGround();
+      drawCastle(topPlat.x + topPlat.w / 2, topPlat.y);
+      platforms.forEach(p => drawPlatform(p));
+      drawPrincess(topPlat.x + topPlat.w / 2, topPlat.y - 40);
+      coins.filter(c => !c.collected).forEach(c => drawCoin(c));
+      hearts.filter(h => !h.collected).forEach(h => drawHeart(h.x, h.y));
+      enemies.forEach(e => drawEnemy(e));
+      drawParticles();
+      drawKnight(knight.x, knight.y, knight.dir, knight.frame,
+        knight.hurtTimer > 0 && Math.floor(Date.now() / 80) % 2 === 0);
+
+      ctx.restore();
+
+      // Screen-space overlays
+      if (state === 'gameover') drawGameOverScreen();
+      if (state === 'victory') drawVictoryScreen();
+      if (state === 'letter') drawLetterScreen();
+    }
+
+    // ─── Tap Handling ─────────────────────────────────────────────────────────────
+    function handlePointerDown(px, py) {
+      getAudio();
+      if (state === 'start' || state === 'gameover') { initGame(); state = 'playing'; return; }
+      if (state === 'victory') {
+        if (hitBtn(px, py, getVictoryLetterBtn())) { letterSlide = 0; state = 'letter'; }
+        return;
+      }
+      if (state === 'letter') {
+        const btns = getLetterBtns();
+        if (letterSlide > 0 && hitBtn(px, py, btns.prev)) { letterSlide--; return; }
+        if (letterSlide < LETTER_SLIDES.length - 1 && hitBtn(px, py, btns.next)) { letterSlide++; return; }
+        if (letterSlide === LETTER_SLIDES.length - 1 && hitBtn(px, py, btns.play)) { initGame(); state = 'playing'; }
+        return;
+      }
+    }
+    canvas.addEventListener('pointerdown', e => { if (state !== 'playing') handlePointerDown(e.clientX, e.clientY); });
+    document.addEventListener('keydown', e => {
+      if (state === 'letter') {
+        if (['ArrowRight', 'd', 'D', ' ', 'Enter'].includes(e.key)) {
+          e.preventDefault();
+          if (letterSlide < LETTER_SLIDES.length - 1) letterSlide++;
+          else { initGame(); state = 'playing'; }
+        }
+        if (['ArrowLeft', 'a', 'A'].includes(e.key) && letterSlide > 0) letterSlide--;
+        return;
+      }
+      if (state !== 'playing' && (e.key === ' ' || e.key === 'Enter')) {
+        getAudio();
+        if (state === 'start' || state === 'gameover') { initGame(); state = 'playing'; }
+        else if (state === 'victory') { letterSlide = 0; state = 'letter'; }
+      }
+    });
+
+    // ─── Game Loop (requestAnimationFrame + delta time) ───────────────────────────
+    let lastTime = 0;
+    function loop(ts) {
+      const dt = lastTime === 0 ? 1 : Math.min((ts - lastTime) / 16.667, 3);
+      lastTime = ts;
+
+      if (state === 'playing') {
+        // updateGame handles its own updateParticles call
+        updateGame(dt);
+        updateHUD();
+        document.getElementById('hud').style.display = '';
+        document.getElementById('controls').style.display = '';
+      } else {
+        if (state === 'letter') {
+          if (letterSlide !== letterPrevSlide) {
+            letterTypeProgress = 0;
+            letterImageAlpha = 0;
+            letterPrevSlide = letterSlide;
+          }
+          const txt = LETTER_SLIDES[letterSlide].text;
+          const prev = Math.floor(letterTypeProgress);
+          letterTypeProgress = Math.min(letterTypeProgress + 0.18 * dt, txt.length);
+          letterImageAlpha = Math.min(letterImageAlpha + 0.03 * dt, 1);
+        }
+        updateParticles(dt);
+        document.getElementById('hud').style.display = 'none';
+        document.getElementById('controls').style.display = (state === 'letter') ? 'none' : '';
+        if (state === 'victory' && Math.random() < 0.3)
+          spawnSparkle(camera.x + Math.random() * W, camera.y + Math.random() * H * 0.5);
+      }
+
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('/service-worker.js').catch(() => { });
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+
+</html>
